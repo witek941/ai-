@@ -1,0 +1,279 @@
+import tkinter as tk
+from tkinter import scrolledtext, filedialog, Toplevel, Label, Entry, Button
+from PIL import Image, ImageTk
+import requests
+import urllib.parse
+from io import BytesIO
+from bs4 import BeautifulSoup
+import re
+import datetime
+import math
+import os
+from ddgs import DDGS   # pip install ddgs
+import webbrowser
+
+# ====== Wbudowane szybkie odpowiedzi ======
+odpowiedzi_stale = {
+    "hej": "Hejka! 😎",
+    "cześć": "Cześć! 👋",
+    "siema": "Siema! ✌️",
+    "czy mnie lubisz": "Oczywiście ❤️",
+    "dzięki": "Nie ma sprawy 😉",
+    "co tam": "U mnie sztos, a u Ciebie? 🚀",
+}
+
+# ====== Szukanie obrazków ======
+def znajdz_obraz(query):
+    try:
+        with DDGS() as ddgs:
+            wyniki = list(ddgs.images(query, max_results=1, region="wt-wt", safesearch="off"))
+        if wyniki:
+            return wyniki[0]["image"]
+    except Exception as e:
+        print("Błąd szukania:", e)
+    return None
+
+def otworz_generator():
+    gen_win = Toplevel(root)
+    gen_win.title("Generator obrazów DuckDuckGo")
+
+    Label(gen_win, text="Wpisz opis obrazka:").pack(pady=5)
+    entry_gen = Entry(gen_win, width=40)
+    entry_gen.pack(pady=5)
+
+    obraz_label = Label(gen_win)
+    obraz_label.pack()
+
+    link_label = Label(gen_win, fg="blue", cursor="hand2")
+    link_label.pack(pady=5)
+
+    def generuj():
+        query = entry_gen.get().strip()
+        if not query:
+            return
+
+        img_url = znajdz_obraz(query)
+        if img_url:
+            try:
+                res = requests.get(img_url, timeout=10)
+                img_data = BytesIO(res.content)
+                img = Image.open(img_data).resize((300, 200))
+                tk_img = ImageTk.PhotoImage(img)
+
+                obraz_label.config(image=tk_img, text="")
+                obraz_label.image = tk_img
+
+                def open_link(e):
+                    webbrowser.open_new(img_url)
+
+                link_label.config(text=img_url)
+                link_label.bind("<Button-1>", open_link)
+
+                def zapisz():
+                    fname = filedialog.asksaveasfilename(
+                        defaultextension=".jpg",
+                        filetypes=[("JPEG", "*.jpg"), ("PNG", "*.png"), ("All files", "*.*")]
+                    )
+                    if fname:
+                        with open(fname, "wb") as f:
+                            f.write(res.content)
+
+                Button(gen_win, text="Pobierz obraz", command=zapisz).pack(pady=5)
+
+            except Exception as e:
+                obraz_label.config(text=f"Błąd wczytywania: {e}", image="")
+                obraz_label.image = None
+        else:
+            obraz_label.config(text="Nie znalazłem obrazka 🤔", image="")
+            obraz_label.image = None
+
+    Button(gen_win, text="Generuj obraz", command=generuj).pack(pady=5)
+
+# ====== Analiza plików ======
+def analiza_pliku(filepath):
+    try:
+        if filepath.endswith((".txt", ".py", ".md", ".csv")):
+            with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
+                content = f.read()
+            snippet = content[:500]
+            return f"Plik tekstowy ({filepath}):\n\n{snippet}\n\n(Długość: {len(content)} znaków)"
+        elif filepath.endswith((".jpg", ".jpeg", ".png")):
+            img = Image.open(filepath)
+            return f"Obrazek ({filepath}): Format: {img.format}, Rozdzielczość: {img.size}, Tryb: {img.mode}"
+        elif filepath.endswith(".pdf"):
+            try:
+                import PyPDF2
+                with open(filepath, "rb") as f:
+                    reader = PyPDF2.PdfReader(f)
+                    text = ""
+                    for page in reader.pages[:3]:
+                        text += page.extract_text() or ""
+                snippet = text[:500]
+                return f"PDF ({filepath}):\n\n{snippet}\n\n(Długość tekstu: {len(text)} znaków)"
+            except Exception as e:
+                return f"Nie udało się odczytać PDF: {e}"
+        else:
+            return f"Nieobsługiwany typ pliku: {filepath}"
+    except Exception as e:
+        return f"Błąd analizy pliku: {e}"
+
+def wybierz_plik():
+    filepath = filedialog.askopenfilename()
+    if filepath:
+        wynik = analiza_pliku(filepath)
+        chat_box.config(state=tk.NORMAL)
+        chat_box.insert(tk.END, f"Plik: {filepath}\nBot: {wynik}\n\n")
+        chat_box.yview(tk.END)
+        chat_box.config(state=tk.DISABLED)
+
+# ====== Analiza Wikipedii (wiek i populacja) ======
+def znajdz_odpowiedz(query, text):
+    sentences = text.split(".")
+    stop_words = [
+        "m n.p.m", "metr", "wysokość", "góry", "szczyt", "punkt",
+        "km", "km²", "ha", "%", "osób", "milion", "mieszkańc", "ludno"
+    ]
+    keywords = [
+        "powsta", "utworz", "założ", "niepodleg", "histori", "państw",
+        "królestw", "republika", "monarchia", "chrzest", "począt",
+        "dynastia", "władca", "koronac", "średniowiecze", "księstw"
+    ]
+    roman_map = {
+        "ix": 800, "x": 900, "xi": 1000, "xii": 1100, "xiii": 1200,
+        "xiv": 1300, "xv": 1400, "xvi": 1500, "xvii": 1600,
+        "xviii": 1700, "xix": 1800
+    }
+
+    if "ile lat" in query:
+        kandydaci = []
+
+        for zdanie in sentences:
+            zdanie_lower = zdanie.lower()
+            if any(s in zdanie_lower for s in stop_words):
+                continue
+
+            if any(k in zdanie_lower for k in keywords):
+                # wieki rzymskie
+                for rzym, rok in roman_map.items():
+                    if f"{rzym} wiek" in zdanie_lower:
+                        kandydaci.append((rok, zdanie.strip()))
+
+                # daty arabskie (także z "rok"/"roku")
+                lata = [int(r) for r in re.findall(r"(?:rok[u]?\s*)?(1[0-9]{3}|[8-9][0-9]{2})", zdanie)]
+                lata = [r for r in lata if 800 <= r <= 1900]
+                if lata:
+                    kandydaci.append((min(lata), zdanie.strip()))
+
+        if kandydaci:
+            rok, zdanie = min(kandydaci, key=lambda x: x[0])
+            wiek = datetime.date.today().year - rok
+            return zdanie + f". To daje około {wiek} lat."
+
+        # fallback – najstarszy rok ≤1900
+        wszystkie = [int(r) for r in re.findall(r"(?:rok[u]?\s*)?(1[0-9]{3}|[8-9][0-9]{2})", text)]
+        wszystkie = [r for r in wszystkie if 800 <= r <= 1900]
+        if wszystkie:
+            rok = min(wszystkie)
+            wiek = datetime.date.today().year - rok
+            return f"Najstarsza wzmianka w artykule to rok {rok}. To daje około {wiek} lat."
+
+        return "Nie udało się ustalić dokładnej daty powstania państwa. Zajrzyj do artykułu."
+    return None
+
+# ====== DuckDuckGo wyszukiwarka ======
+def duckduckgo_read(query):
+    try:
+        def search(q):
+            url = f"https://duckduckgo.com/html/?q={urllib.parse.quote(q)}"
+            headers = {"User-Agent": "Mozilla/5.0"}
+            res = requests.get(url, headers=headers, timeout=5)
+            soup = BeautifulSoup(res.text, "html.parser")
+            return soup.select_one(".result__a")
+
+        a = search(query + " site:pl.wikipedia.org")
+        if not a:
+            a = search(query)
+
+        if not a:
+            return "Nie znalazłem strony 🤔"
+
+        link = a["href"]
+        if link.startswith("//"):
+            link = "https:" + link
+        if "uddg=" in link:
+            parsed = urllib.parse.urlparse(link)
+            qs = urllib.parse.parse_qs(parsed.query)
+            if "uddg" in qs:
+                link = urllib.parse.unquote(qs["uddg"][0])
+
+        page = requests.get(link, headers={"User-Agent": "Mozilla/5.0"}, timeout=5)
+        page_soup = BeautifulSoup(page.text, "html.parser")
+
+        paragraphs = page_soup.find_all("p")
+        full_text = " ".join(p.get_text(strip=True) for p in paragraphs)
+        return f"{link}\n\n{znajdz_odpowiedz(query, full_text)}"
+    except Exception as e:
+        return f"Błąd: {e}"
+
+# ====== Logika ======
+def logic(user_text: str) -> str:
+    text = user_text.lower().strip()
+
+    if text in odpowiedzi_stale:
+        return odpowiedzi_stale[text]
+
+    # kalkulator
+    try:
+        wynik = eval(text, {"__builtins__": {}, "math": math})
+        return f"Wynik to {wynik}"
+    except:
+        pass
+
+    if text.startswith("ile to "):
+        expr = text.replace("ile to ", "")
+        try:
+            wynik = eval(expr, {"__builtins__": {}, "math": math})
+            return f"Ile to {expr}? To {wynik}."
+        except:
+            return "Nie potrafię policzyć tego równania 🤔"
+
+    return duckduckgo_read(user_text)
+
+# ====== Obsługa wiadomości ======
+def wyslij(event=None):
+    user_text = entry.get().strip()
+    if not user_text:
+        return "break"
+    
+    chat_box.config(state=tk.NORMAL)
+    chat_box.insert(tk.END, f"Ty: {user_text}\n")
+
+    bot_response = logic(user_text)
+    chat_box.insert(tk.END, f"Bot: {bot_response}\n\n")
+
+    chat_box.yview(tk.END)
+    chat_box.config(state=tk.DISABLED)
+    entry.delete(0, tk.END)
+    return "break"
+
+# ====== GUI ======
+root = tk.Tk()
+root.title("AI Chat Bot (Wikipedia + Kalkulator + Obrazy + Pliki + Odpowiedzi)")
+
+chat_box = scrolledtext.ScrolledText(root, wrap=tk.WORD, width=50, height=20, state=tk.DISABLED)
+chat_box.pack(padx=10, pady=10)
+
+entry = tk.Entry(root, width=40)
+entry.pack(side=tk.LEFT, padx=(10,0), pady=(0,10))
+entry.bind("<Return>", wyslij)
+
+send_button = tk.Button(root, text="Wyślij", command=wyslij)
+send_button.pack(side=tk.LEFT, padx=(5,10), pady=(0,10))
+
+file_button = tk.Button(root, text="Wyślij plik", command=wybierz_plik)
+file_button.pack(side=tk.LEFT, padx=(5,10), pady=(0,10))
+
+gen_button = Button(root, text="Wygeneruj obraz", command=otworz_generator)
+gen_button.pack(side=tk.LEFT, padx=(5,10), pady=(0,10))
+
+root.mainloop()
